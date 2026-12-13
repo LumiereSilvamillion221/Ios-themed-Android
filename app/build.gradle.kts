@@ -15,8 +15,21 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        create("fixedDebug") {
+            storeFile = file("ios-glass-debug.keystore")
+            storePassword = "android"
+            keyAlias = "iosglass"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("fixedDebug")
+        }
         release {
+            signingConfig = signingConfigs.getByName("fixedDebug")
             isMinifyEnabled = false
         }
     }
