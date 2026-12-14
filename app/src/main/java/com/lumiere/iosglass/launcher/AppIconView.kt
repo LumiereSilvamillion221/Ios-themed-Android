@@ -1,18 +1,25 @@
 package com.lumiere.iosglass.launcher
 
+import android.animation.ObjectAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.view.Gravity
 import android.text.TextUtils
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.animation.LinearInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.lumiere.iosglass.design.Motion
 import com.lumiere.iosglass.design.dp
 import com.lumiere.iosglass.design.iosText
-import com.lumiere.iosglass.design.installPressSpring
+import com.lumiere.iosglass.design.springRotation
+import com.lumiere.iosglass.design.springScale
+import kotlin.random.Random
 
-/** One home-screen icon: squircle bitmap with an iOS-style label underneath. */
+/** One home-screen icon: squircle bitmap with an iOS-style label, press spring, jiggle and drag hooks. */
 class AppIconView(
     context: Context,
     val app: AppInfo,
@@ -21,6 +28,11 @@ class AppIconView(
     showLabel: Boolean,
     unit: Float
 ) : LinearLayout(context) {
+
+    /** When set (edit mode) it receives all touches instead of the press spring. */
+    var dragForward: ((MotionEvent) -> Boolean)? = null
+
+    private var jiggler: ObjectAnimator? = null
 
     init {
         orientation = VERTICAL
@@ -46,6 +58,41 @@ class AppIconView(
                 topMargin = (6f * unit).toInt()
             })
         }
-        installPressSpring(0.9f)
+
+        setOnTouchListener { v, e ->
+            val f = dragForward
+            if (f != null) {
+                f(e)
+            } else {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> v.springScale(0.9f)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.springScale(1f)
+                }
+                false
+            }
+        }
+    }
+
+    fun setJiggle(on: Boolean) {
+        jiggler?.cancel()
+        jiggler = null
+        if (on) {
+            rotation = -2.2f
+            jiggler = ObjectAnimator.ofFloat(this, View.ROTATION, -2.2f, 2.2f).apply {
+                duration = Motion.ms(Random.nextLong(105, 145))
+                repeatMode = ObjectAnimator.REVERSE
+                repeatCount = ObjectAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                startDelay = Random.nextLong(0, 90)
+                start()
+            }
+        } else {
+            springRotation(0f)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        jiggler?.cancel()
+        super.onDetachedFromWindow()
     }
 }

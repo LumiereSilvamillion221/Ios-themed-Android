@@ -17,6 +17,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.lumiere.iosglass.R
 import com.lumiere.iosglass.design.IosTokens
+import com.lumiere.iosglass.design.Motion
+import com.lumiere.iosglass.design.springScale
 import com.lumiere.iosglass.design.iosText
 import com.lumiere.iosglass.design.installPressSpring
 import com.lumiere.iosglass.design.springTranslationY
@@ -35,15 +37,17 @@ class SearchOverlay(
 
     private val input: EditText
     private val results: LinearLayout
+    private val card: GlassView
+    private val dim: View
 
     init {
-        val dim = View(context).apply {
+        dim = View(context).apply {
             setBackgroundColor(Color.argb(120, 0, 0, 0))
             setOnClickListener { onClose() }
         }
         addView(dim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        val card = GlassView(context).apply { cornerRadiusPx = IosTokens.GLASS_CARD_RADIUS_PT * unit }
+        card = GlassView(context).apply { cornerPt = IosTokens.GLASS_CARD_RADIUS_PT }
         val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
         val bar = LinearLayout(context).apply {
@@ -89,10 +93,15 @@ class SearchOverlay(
         }
 
         refresh("")
-        card.translationY = -40f * unit
+        card.translationY = -50f * unit
+        card.scaleX = 0.94f
+        card.scaleY = 0.94f
         card.alpha = 0f
-        card.animate().alpha(1f).setDuration(160).start()
+        dim.alpha = 0f
+        dim.animate().alpha(1f).setDuration(Motion.ms(220)).start()
+        card.animate().alpha(1f).setDuration(Motion.ms(200)).start()
         card.springTranslationY(0f)
+        card.springScale(1f)
     }
 
     private fun matches(q: String): List<AppInfo> =
@@ -118,6 +127,13 @@ class SearchOverlay(
             row.addView(name)
             results.addView(row)
         }
+    }
+
+    fun dismiss(onEnd: () -> Unit) {
+        hideKeyboard()
+        dim.animate().alpha(0f).setDuration(Motion.ms(180)).start()
+        card.animate().alpha(0f).translationY(-30f * unit).scaleX(0.96f).scaleY(0.96f)
+            .setDuration(Motion.ms(180)).withEndAction { onEnd() }.start()
     }
 
     fun focusAndShowKeyboard() {

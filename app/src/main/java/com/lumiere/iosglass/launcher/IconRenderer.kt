@@ -17,13 +17,13 @@ import com.lumiere.iosglass.glass.Squircle
 /** Redraws any Android icon inside an iOS continuous-corner squircle with a soft sheen and edge. */
 object IconRenderer {
 
-    fun render(ctx: Context, d: Drawable, size: Int): Bitmap {
+    fun render(ctx: Context, d: Drawable, size: Int, cornerRatio: Float = IosTokens.ICON_CORNER_RATIO): Bitmap {
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val s = size.toFloat()
         val rect = RectF(0f, 0f, s, s)
         val path = Path()
-        Squircle.build(path, rect, s * IosTokens.ICON_CORNER_RATIO)
+        Squircle.build(path, rect, s * cornerRatio)
 
         c.save()
         c.clipPath(path)

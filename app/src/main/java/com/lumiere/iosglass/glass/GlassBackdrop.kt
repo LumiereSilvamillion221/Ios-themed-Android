@@ -16,7 +16,11 @@ object GlassBackdrop {
 
     fun set(blurred: Bitmap?) {
         bitmap = blurred
-        views.toList().forEach { it.invalidate() }
+        invalidateAll()
+    }
+
+    fun invalidateAll() {
+        views.toList().forEach { it.invalidate(); it.invalidateOutline() }
     }
 
     internal fun register(v: GlassView) { views.add(v) }

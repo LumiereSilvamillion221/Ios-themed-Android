@@ -9,22 +9,24 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.os.Build
 import android.util.AttributeSet
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import com.lumiere.iosglass.design.dp
+import com.lumiere.iosglass.design.iosUnit
+import kotlin.math.min
 
 /**
- * Liquid Glass surface. Layers, bottom to top:
- *  1. blurred, saturated backdrop slice (aligned to what is really behind the view)
- *  2. refraction rim: the backdrop re-drawn magnified in a thin band along the edge
+ * Soft Liquid Glass surface. Layers, bottom to top:
+ *  1. blurred, saturated backdrop slice aligned to what is really behind the view
+ *  2. refraction rim: backdrop re-drawn magnified in a band along the edge
  *  3. material tint
- *  4. top-lit gradient (light falling from above)
- *  5. specular edge: bright top-left / bottom-right, dim in between
- *  6. soft inner glow along the bottom edge
- *  plus an elevation shadow outside the shape.
+ *  4. frosted top light (diffuse, not a hard highlight)
+ *  5. specular border, bright top-left / bottom-right, soft in between
+ *  6. gentle inner glow along the bottom edge
+ * plus a wide, low-contrast elevation shadow. All strengths come from [GlassStyle].
  */
 class GlassView @JvmOverloads constructor(
     context: Context,
@@ -33,13 +35,18 @@ class GlassView @JvmOverloads constructor(
 
     enum class Material { REGULAR, CLEAR, DARK }
 
-    var cornerRadiusPx: Float = context.dp(26f)
-        set(value) { field = value; rebuild(); invalidateOutline(); invalidate() }
+    /** Corner radius in iOS points (scaled by screen and the user's corner setting). */
+    var cornerPt: Float = 26f
+        set(value) { field = value; styleStamp = -1; invalidate() }
 
-    var material: Material = Material.REGULAR
+    var capsule: Boolean = false
+        set(value) { field = value; styleStamp = -1; invalidate() }
+
+    /** null = follow the global tone chosen in Settings. */
+    var material: Material? = null
         set(value) { field = value; invalidate() }
 
-    /** When false (e.g. overlays above other apps) only tint/specular are drawn; blur comes from the window. */
+    /** When false only tint/specular are drawn (e.g. overlays where the window provides the blur). */
     var useBackdrop: Boolean = true
         set(value) { field = value; invalidate() }
 
@@ -48,80 +55,111 @@ class GlassView @JvmOverloads constructor(
     private val rect = RectF()
     private val innerRect = RectF()
     private val loc = IntArray(2)
+    private val lastLoc = intArrayOf(Int.MIN_VALUE, Int.MIN_VALUE)
+    private var styleStamp = -1
+    private var radiusPx = 0f
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bmp = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val rimBmp = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val bottomGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
-    private val borderW = context.dp(1.1f)
-    private val rimW = context.dp(9f)
+    private val rimW = context.dp(10f)
+
+    /** Re-record whenever our on-screen position changes, so the backdrop slice follows scroll and swipes. */
+    private val preDraw = ViewTreeObserver.OnPreDrawListener {
+        getLocationInWindow(loc)
+        if (loc[0] != lastLoc[0] || loc[1] != lastLoc[1]) {
+            lastLoc[0] = loc[0]
+            lastLoc[1] = loc[1]
+            invalidate()
+        }
+        true
+    }
 
     init {
         setWillNotDraw(false)
         clipChildren = false
-        elevation = context.dp(8f)
+        elevation = context.dp(10f)
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx.coerceAtMost(minOf(view.width, view.height) / 2f))
+                val r = currentRadius().coerceAtMost(min(view.width, view.height) / 2f)
+                outline.setRoundRect(0, 0, view.width, view.height, r)
                 outline.alpha = 1f
             }
         }
-        if (Build.VERSION.SDK_INT >= 28) {
-            outlineAmbientShadowColor = Color.argb(40, 0, 0, 0)
-            outlineSpotShadowColor = Color.argb(90, 0, 0, 20)
-        }
     }
+
+    private fun currentRadius(): Float =
+        if (capsule) min(width, height) / 2f else cornerPt * context.iosUnit() * GlassStyle.cornerScale
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         GlassBackdrop.register(this)
+        viewTreeObserver.addOnPreDrawListener(preDraw)
     }
 
     override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnPreDrawListener(preDraw)
         GlassBackdrop.unregister(this)
         super.onDetachedFromWindow()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        rebuild()
+        styleStamp = -1
         invalidateOutline()
+    }
+
+    private fun effectiveMaterial(): Material = material ?: when (GlassStyle.tone) {
+        1 -> Material.DARK
+        2 -> Material.CLEAR
+        else -> Material.REGULAR
     }
 
     private fun rebuild() {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
+        styleStamp = GlassStyle.version
+        radiusPx = currentRadius()
         rect.set(0f, 0f, w, h)
-        Squircle.build(shape, rect, cornerRadiusPx)
+        Squircle.build(shape, rect, radiusPx)
         innerRect.set(rimW, rimW, w - rimW, h - rimW)
-        Squircle.build(inner, innerRect, (cornerRadiusPx - rimW).coerceAtLeast(2f))
+        Squircle.build(inner, innerRect, (radiusPx - rimW).coerceAtLeast(2f))
+        invalidateOutline()
 
-        val specular = when (material) {
-            Material.CLEAR -> intArrayOf(argb(230), argb(14), argb(14), argb(150))
-            Material.DARK -> intArrayOf(argb(170), argb(10), argb(10), argb(90))
-            Material.REGULAR -> intArrayOf(argb(215), argb(18), argb(18), argb(130))
+        val m = effectiveMaterial()
+        val s = GlassStyle.borderScale
+        val base = when (m) {
+            Material.CLEAR -> intArrayOf(230, 14, 14, 150)
+            Material.DARK -> intArrayOf(170, 10, 10, 90)
+            Material.REGULAR -> intArrayOf(215, 18, 18, 130)
         }
-        stroke.strokeWidth = borderW * 2f // half is clipped away -> visible inner border
+        val a = IntArray(4) { (base[it] * s).toInt() }
+        stroke.strokeWidth = context.dp(1.0f + 0.8f * GlassStyle.frost) * 2f
         stroke.shader = LinearGradient(
-            0f, 0f, w, h, specular, floatArrayOf(0f, 0.38f, 0.62f, 1f), Shader.TileMode.CLAMP
+            0f, 0f, w, h,
+            intArrayOf(GlassStyle.white(a[0]), GlassStyle.white(a[1]), GlassStyle.white(a[2]), GlassStyle.white(a[3])),
+            floatArrayOf(0f, 0.40f, 0.60f, 1f), Shader.TileMode.CLAMP
         )
-        bottomGlow.strokeWidth = context.dp(6f)
-        bottomGlow.shader = LinearGradient(
-            0f, h * 0.55f, 0f, h,
-            intArrayOf(Color.TRANSPARENT, Color.argb(34, 255, 255, 255)),
-            null, Shader.TileMode.CLAMP
+        glow.strokeWidth = context.dp(8f)
+        glow.shader = LinearGradient(
+            0f, h * 0.5f, 0f, h,
+            Color.TRANSPARENT, GlassStyle.white((22 + 20 * GlassStyle.frost).toInt()),
+            Shader.TileMode.CLAMP
         )
+        outlineSpotShadowColor = Color.argb(GlassStyle.shadowSpot, 0, 0, 20)
+        outlineAmbientShadowColor = Color.argb(28, 0, 0, 0)
     }
-
-    private fun argb(a: Int) = Color.argb(a, 255, 255, 255)
 
     override fun onDraw(canvas: Canvas) {
         if (width == 0 || height == 0) return
+        if (styleStamp != GlassStyle.version) rebuild()
         val w = width.toFloat()
         val h = height.toFloat()
+        val m = effectiveMaterial()
 
         canvas.save()
         canvas.clipPath(shape)
@@ -130,54 +168,51 @@ class GlassView @JvmOverloads constructor(
         val root = rootView
         if (useBackdrop && bd != null && root.width > 0) {
             getLocationInWindow(loc)
-            val sw = root.width.toFloat()
-            val sh = root.height.toFloat()
-            val dst = RectF(0f, 0f, sw, sh)
+            val dst = RectF(0f, 0f, root.width.toFloat(), root.height.toFloat())
 
-            // 1. base backdrop slice
             canvas.save()
             canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
             canvas.drawBitmap(bd, null, dst, bmp)
             canvas.restore()
 
-            // 2. refraction rim: magnified backdrop in a band near the edge
-            if (inner.isEmpty.not()) {
+            if (GlassStyle.rimScale > 0.04f) {
                 canvas.save()
                 canvas.clipOutPath(inner)
                 canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
                 val cx = loc[0] + w / 2f
                 val cy = loc[1] + h / 2f
-                canvas.scale(1.10f, 1.10f, cx, cy)
-                rimBmp.alpha = 235
+                val mag = GlassStyle.rimMagnify
+                canvas.scale(mag, mag, cx, cy)
+                rimBmp.alpha = (255 * GlassStyle.rimScale).toInt().coerceIn(0, 255)
                 canvas.drawBitmap(bd, null, dst, rimBmp)
                 canvas.restore()
             }
         } else {
-            canvas.drawColor(if (material == Material.DARK) Color.argb(150, 20, 22, 30) else Color.argb(90, 120, 130, 150))
+            canvas.drawColor(if (m == Material.DARK) Color.argb(150, 20, 22, 30) else Color.argb(90, 120, 130, 150))
         }
 
-        // 3. material tint
+        // material tint
         fill.shader = null
-        fill.color = when (material) {
-            Material.REGULAR -> Color.argb(46, 255, 255, 255)
-            Material.CLEAR -> Color.argb(22, 255, 255, 255)
-            Material.DARK -> Color.argb(70, 10, 12, 20)
+        val ta = GlassStyle.tintAlpha
+        fill.color = when (m) {
+            Material.REGULAR -> Color.argb(ta, 255, 255, 255)
+            Material.CLEAR -> Color.argb(ta / 2, 255, 255, 255)
+            Material.DARK -> Color.argb((ta + 40).coerceAtMost(255), 12, 14, 24)
         }
         canvas.drawPath(shape, fill)
 
-        // 4. top-lit gradient
+        // diffuse frosted light from above: taller and softer the "softer" the glass
+        val lightH = h * (0.55f + 0.35f * GlassStyle.frost)
         fill.shader = LinearGradient(
-            0f, 0f, 0f, h * 0.65f,
-            Color.argb(if (material == Material.CLEAR) 36 else 58, 255, 255, 255), Color.TRANSPARENT,
-            Shader.TileMode.CLAMP
+            0f, 0f, 0f, lightH,
+            GlassStyle.white(if (m == Material.CLEAR) GlassStyle.topLight / 2 else GlassStyle.topLight),
+            Color.TRANSPARENT, Shader.TileMode.CLAMP
         )
         canvas.drawPath(shape, fill)
         fill.shader = null
 
-        // 5 + 6. specular border and bottom glow (clipped, so only the inner half shows)
         canvas.drawPath(shape, stroke)
-        canvas.drawPath(shape, bottomGlow)
-
+        canvas.drawPath(shape, glow)
         canvas.restore()
     }
 }
